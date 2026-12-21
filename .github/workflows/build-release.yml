@@ -1,6 +1,13 @@
 name: Build Patched SimpMusic Android Release
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/**'
+      - 'patches/**'
+      - '.github/workflows/build-release.yml'
   schedule:
     # Check upstream maxrave-dev/SimpMusic every 4 hours so any morning release
     # is patched, signed, and published well before the evening.
@@ -65,8 +72,8 @@ jobs:
           echo "upstream_url=$URL" >> "$GITHUB_OUTPUT"
           echo "Latest upstream release: $TAG ($NAME)"
 
-          if [ "$FORCE_REBUILD" = "true" ]; then
-            echo "Force rebuild requested -> building $TAG"
+          if [ "$FORCE_REBUILD" = "true" ] || [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            echo "Force/patch-push rebuild requested -> building $TAG"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -76,7 +83,7 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GH_TOKEN" \
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
-              | jq '[.assets[]? | select(.name | endswith(".apk"))] | length'
+              | jq '[.assets[]? | select(.name | startswith("SimpMusic-extended-") and endswith(".apk"))] | length'
           )
 
           if [ "${EXISTING_APK_COUNT:-0}" -gt 0 ]; then
@@ -221,11 +228,19 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk --repo "$GH_REPO" --clobber
+            # Remove any stale APK assets with older naming (e.g. without -extended-)
+            EXISTING_ASSETS=$(gh release view "$TAG" --repo "$GH_REPO" --json assets -q '.assets[].name')
+            for asset in $EXISTING_ASSETS; do
+              if [ ! -f "dist/$asset" ]; then
+                echo "Deleting stale asset: $asset"
+                gh release delete-asset "$TAG" "$asset" --repo "$GH_REPO" --yes
+              fi
+            done
             gh release edit "$TAG" \
               --repo "$GH_REPO" \
               --title "SimpMusic Extended ${RELEASE_NAME}" \
               --notes-file release-notes.md
-            gh release upload "$TAG" dist/*.apk --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" dist/*.apk \
               --repo "$GH_REPO" \
