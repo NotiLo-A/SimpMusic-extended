@@ -38,17 +38,21 @@ private fun open(
         accept?.let { setRequestProperty("Accept", it) }
     }
 
-/** SimpMusic-<flavor>-<abi>-release.apk for this device, or the universal build when the ABI has none. */
+/** SimpMusic-extended-<flavor>-<abi>-release.apk for this device, or the universal build when the ABI has none. */
 private fun pickApk(
     names: Map<String, String>,
     packageName: String,
 ): Pair<String, String> {
     if (packageName == "com.spotify.music") {
+        names["SimpMusic-extended-full-vivo-release.apk"]?.let { return "SimpMusic-extended-full-vivo-release.apk" to it }
         names["SimpMusic-full-vivo-release.apk"]?.let { return "SimpMusic-full-vivo-release.apk" to it }
     }
     val flavor = BuildKonfig.flavor
     val candidates =
-        Build.SUPPORTED_ABIS.map { "SimpMusic-$flavor-$it-release.apk" } + "SimpMusic-$flavor-universal-release.apk"
+        Build.SUPPORTED_ABIS.map { "SimpMusic-extended-$flavor-$it-release.apk" } +
+            "SimpMusic-extended-$flavor-universal-release.apk" +
+            Build.SUPPORTED_ABIS.map { "SimpMusic-$flavor-$it-release.apk" } +
+            "SimpMusic-$flavor-universal-release.apk"
     for (name in candidates) names[name]?.let { return name to it }
     error("No $flavor APK in this release")
 }

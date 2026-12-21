@@ -1,10 +1,10 @@
 # SimpMusic-extended
 
-Автоматический патчер и сборщик пропатченной Android-версии [SimpMusic](https://github.com/maxrave-dev/SimpMusic) (**SimpMusic Custom**).
+Автоматический патчер и сборщик пропатченной Android-версии [SimpMusic](https://github.com/maxrave-dev/SimpMusic) (**SimpMusic Extended**).
 
 ## Что входит в патч
 
-1. **Отдельный идентификатор приложения (`com.maxrave.simpmusic.custom`) и название `SimpMusic Custom`**
+1. **Отдельный идентификатор приложения (`com.maxrave.simpmusic.extended`) и название `SimpMusic Extended`**
    - Можно устанавливать параллельно с оригинальным SimpMusic.
    - Отключена проверка официальной подписи (`checkOfficialBuild`).
 2. **Полное удаление Sentry и телеметрии (Android)**
@@ -13,7 +13,7 @@
    - Отключены `PromoBanner`, `LyricsPromoLine`, `BlogPromoDialog`, `FootgunsStarDialog`, `ReviewDialog` и выборщики промо в `PromoSelection`.
 4. **Встроенный автообновлятор Android APK (`AppUpdater`)**
    - Проверка обновлений и скачивание APK с прогресс-баром прямо внутри приложения.
-   - Настроен на релизы этого репозитория (`NotiLo-A/SimpMusic-extended`), чтобы обновления автоматически ставились поверх уже установленного `SimpMusic Custom`.
+   - Настроен на релизы этого репозитория (`NotiLo-A/SimpMusic-extended`), чтобы обновления автоматически ставились поверх уже установленного `SimpMusic Extended`.
 
 ## Как работают автоматические сборки
 

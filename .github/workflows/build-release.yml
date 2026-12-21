@@ -175,7 +175,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp upstream/androidApp/build/outputs/apk/release/SimpMusic-full-*-release.apk dist/
+          for apk in upstream/androidApp/build/outputs/apk/release/SimpMusic-full-*-release.apk; do
+            base="$(basename "$apk")"
+            cp "$apk" "dist/${base/SimpMusic-/SimpMusic-extended-}"
+          done
           ls -lh dist/
 
           UPSTREAM_BODY=$(
@@ -189,10 +192,10 @@ jobs:
           CHECKSUMS=$(cd dist && sha256sum *.apk)
 
           cat > release-notes.md <<EOF
-          Patched Android build of [SimpMusic ${TAG}](${UPSTREAM_URL}) (**SimpMusic Custom**, \`com.maxrave.simpmusic.custom\`).
+          Patched Android build of [SimpMusic ${TAG}](${UPSTREAM_URL}) (**SimpMusic Extended**, \`com.maxrave.simpmusic.extended\`).
 
           ### Applied patches
-          - Custom package ID (\`com.maxrave.simpmusic.custom\`) and app name (\`SimpMusic Custom\`) for side-by-side installation; unofficial-build signature check disabled.
+          - Extended package ID (\`com.maxrave.simpmusic.extended\`) and app name (\`SimpMusic Extended\`) for side-by-side installation; unofficial-build signature check disabled.
           - Removed Sentry crash reporting and Telemetry usage statistics.
           - Removed promo banners, lyrics promo lines, review, star, and blog promo dialogs.
           - Built-in Android in-app APK updater configured to check and download updates directly from \`${GITHUB_REPOSITORY}\`.
@@ -220,13 +223,13 @@ jobs:
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --repo "$GH_REPO" \
-              --title "SimpMusic Custom ${RELEASE_NAME}" \
+              --title "SimpMusic Extended ${RELEASE_NAME}" \
               --notes-file release-notes.md
             gh release upload "$TAG" dist/*.apk --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" dist/*.apk \
               --repo "$GH_REPO" \
               --target main \
-              --title "SimpMusic Custom ${RELEASE_NAME}" \
+              --title "SimpMusic Extended ${RELEASE_NAME}" \
               --notes-file release-notes.md
           fi

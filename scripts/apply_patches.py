@@ -3,8 +3,8 @@
 Resilient semantic patcher for SimpMusic-extended (Android).
 
 Applies all custom improvements on top of any upstream maxrave-dev/SimpMusic release:
-  1. Custom app identity (com.maxrave.simpmusic.custom / "SimpMusic Custom") &
-     removal of the unofficial-build check so custom-signed builds run cleanly
+  1. Extended app identity (com.maxrave.simpmusic.extended / "SimpMusic Extended") &
+     removal of the unofficial-build check so self-signed builds run cleanly
      side-by-side with official SimpMusic.
   2. Complete removal of Sentry crash reporting & Telemetry usage statistics on Android.
   3. Removal of promo banners, lyrics promo lines, review/star/blog dialogs
@@ -25,8 +25,8 @@ from pathlib import Path
 PATCH_FILES_DIR = Path(__file__).resolve().parent.parent / "patches" / "files"
 
 DEFAULT_REPO = "NotiLo-A/SimpMusic-extended"
-APP_ID = "com.maxrave.simpmusic.custom"
-APP_NAME = "SimpMusic Custom"
+APP_ID = "com.maxrave.simpmusic.extended"
+APP_NAME = "SimpMusic Extended"
 
 
 class PatchError(RuntimeError):
@@ -270,7 +270,7 @@ def write_if_changed(path: Path, new_text: str, summary: list[str], note: str) -
 
 
 # ---------------------------------------------------------------------------
-# Patch 1: Custom Android Identity & Unofficial Build Check Removal
+# Patch 1: Extended Android Identity & Unofficial Build Check Removal
 # ---------------------------------------------------------------------------
 
 
@@ -278,7 +278,7 @@ def patch_identity_and_sentry_android_gradle(root: Path, summary: list[str]) -> 
     path = root / "androidApp" / "build.gradle.kts"
     text = path.read_text(encoding="utf-8")
 
-    # 1a. Custom applicationId
+    # 1a. Extended applicationId
     if f'applicationId = "{APP_ID}"' not in text:
         text = replace_regex_once(
             text,
@@ -318,7 +318,7 @@ def patch_identity_and_sentry_android_gradle(root: Path, summary: list[str]) -> 
     if clean_meta_m:
         text = text[: clean_meta_m.start()] + text[clean_meta_m.start() :].replace("if (!isFullBuild)", "if (true)", 1)
 
-    write_if_changed(path, text, summary, "androidApp/build.gradle.kts (custom appId + no Sentry)")
+    write_if_changed(path, text, summary, "androidApp/build.gradle.kts (extended appId + no Sentry)")
 
 
 def patch_android_resources_and_manifest(root: Path, summary: list[str]) -> None:
