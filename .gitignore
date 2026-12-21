@@ -1,0 +1,9 @@
+*.jks
+*.keystore
+*.apk
+local.properties
+__pycache__/
+*.pyc
+.DS_Store
+dist/
+upstream/

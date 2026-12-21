@@ -1,0 +1,228 @@
+name: Build Patched SimpMusic Android Release
+
+on:
+  schedule:
+    # Check upstream maxrave-dev/SimpMusic every 4 hours so any morning release
+    # is patched, signed, and published well before the evening.
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream tag to build (leave empty for latest release)'
+        required: false
+        default: ''
+        type: string
+      force_rebuild:
+        description: 'Rebuild and overwrite release assets even if this tag is already published'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-patched-android-release
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    name: Check upstream release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag_name: ${{ steps.check.outputs.tag_name }}
+      release_name: ${{ steps.check.outputs.release_name }}
+      upstream_url: ${{ steps.check.outputs.upstream_url }}
+    steps:
+      - name: Compare latest upstream release with published patched releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$INPUT_TAG" ]; then
+            UPSTREAM_JSON=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/tags/${INPUT_TAG}")
+          else
+            UPSTREAM_JSON=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/latest")
+          fi
+
+          TAG=$(echo "$UPSTREAM_JSON" | jq -r '.tag_name')
+          NAME=$(echo "$UPSTREAM_JSON" | jq -r '.name // .tag_name')
+          URL=$(echo "$UPSTREAM_JSON" | jq -r '.html_url')
+
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "upstream_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream release: $TAG ($NAME)"
+
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "Force rebuild requested -> building $TAG"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          EXISTING_APK_COUNT=$(
+            curl -s \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              | jq '[.assets[]? | select(.name | endswith(".apk"))] | length'
+          )
+
+          if [ "${EXISTING_APK_COUNT:-0}" -gt 0 ]; then
+            echo "Release $TAG already published with $EXISTING_APK_COUNT APK asset(s). Nothing to do."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG not published yet -> triggering build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-android:
+    name: Build & publish patched Android APKs (${{ needs.check-upstream.outputs.tag_name }})
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout patcher repository
+        uses: actions/checkout@v4
+        with:
+          path: patcher
+
+      - name: Checkout upstream SimpMusic (${{ needs.check-upstream.outputs.tag_name }})
+        uses: actions/checkout@v4
+        with:
+          repository: maxrave-dev/SimpMusic
+          ref: ${{ needs.check-upstream.outputs.tag_name }}
+          submodules: recursive
+          path: upstream
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: microsoft
+          cache: gradle
+          cache-dependency-path: |
+            upstream/**/*.gradle*
+            upstream/gradle/libs.versions.toml
+
+      - name: Apply SimpMusic-extended patches
+        run: |
+          python3 patcher/scripts/apply_patches.py upstream --repo "${{ github.repository }}"
+          echo "=== Upstream diff status ==="
+          git -C upstream status --short
+          echo "=== Core submodule diff status ==="
+          git -C upstream/core status --short
+
+      - name: Configure Full build (without Sentry) & optional API secrets
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if ! grep -q '^isFullBuild=true' upstream/gradle.properties; then
+            printf '\nisFullBuild=true\n' >> upstream/gradle.properties
+          fi
+          cat > upstream/local.properties <<EOF
+          LASTFM_API_KEY=${LASTFM_API_KEY}
+          LASTFM_SECRET=${LASTFM_SECRET}
+          DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID}
+          EOF
+
+      - name: Decode Android signing keystore
+        env:
+          BASE_64_SIGNING_KEY: ${{ secrets.BASE_64_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_64_SIGNING_KEY" ]; then
+            echo "::error::BASE_64_SIGNING_KEY secret is not configured."
+            exit 1
+          fi
+          echo "$BASE_64_SIGNING_KEY" | base64 -d > upstream/simpmusic.jks
+
+      - name: Build and sign Android release APKs (Full, no Sentry, all ABIs)
+        working-directory: upstream
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew ./build_and_sign_apk.sh
+          ./build_and_sign_apk.sh --release --full
+          ls -lh androidApp/build/outputs/apk/release/*.apk
+
+      - name: Verify signed APKs and generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-upstream.outputs.tag_name }}
+          UPSTREAM_URL: ${{ needs.check-upstream.outputs.upstream_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp upstream/androidApp/build/outputs/apk/release/SimpMusic-full-*-release.apk dist/
+          ls -lh dist/
+
+          UPSTREAM_BODY=$(
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/tags/${TAG}" \
+              | jq -r '.body // ""'
+          )
+
+          CHECKSUMS=$(cd dist && sha256sum *.apk)
+
+          cat > release-notes.md <<EOF
+          Patched Android build of [SimpMusic ${TAG}](${UPSTREAM_URL}) (**SimpMusic Custom**, \`com.maxrave.simpmusic.custom\`).
+
+          ### Applied patches
+          - Custom package ID (\`com.maxrave.simpmusic.custom\`) and app name (\`SimpMusic Custom\`) for side-by-side installation; unofficial-build signature check disabled.
+          - Removed Sentry crash reporting and Telemetry usage statistics.
+          - Removed promo banners, lyrics promo lines, review, star, and blog promo dialogs.
+          - Built-in Android in-app APK updater configured to check and download updates directly from \`${GITHUB_REPOSITORY}\`.
+
+          ### SHA-256 checksums
+          \`\`\`
+          ${CHECKSUMS}
+          \`\`\`
+
+          ---
+
+          ### Upstream release notes (${TAG})
+
+          ${UPSTREAM_BODY}
+          EOF
+
+      - name: Publish GitHub Release (Android APKs only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-upstream.outputs.tag_name }}
+          RELEASE_NAME: ${{ needs.check-upstream.outputs.release_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SimpMusic Custom ${RELEASE_NAME}" \
+              --notes-file release-notes.md
+            gh release upload "$TAG" dist/*.apk --clobber
+          else
+            gh release create "$TAG" dist/*.apk \
+              --title "SimpMusic Custom ${RELEASE_NAME}" \
+              --notes-file release-notes.md
+          fi
