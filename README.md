@@ -33,7 +33,7 @@ The workflow in [.github/workflows/build-release.yml](.github/workflows/build-re
 | Trigger | Behavior |
 | :--- | :--- |
 | Schedule (`0 */4 * * *`) | Checks `maxrave-dev/SimpMusic` every 4 hours and builds any upstream release not yet published here. |
-| Push to `main` | Rebuilds and updates the latest release when `scripts/**`, `patches/**`, or `.github/workflows/build-release.yml` changes. |
+| Push to `main` | Builds on every commit pushed to `main`. If the latest upstream tag (e.g. `v2.9.0`) is already published, publishes the next patch revision (`v2.9.0-1`, `v2.9.0-2`, ...) with `version-name` suffixed and `version-code` unchanged so in-app updates work without blocking future upstream versions. |
 | Manual dispatch | Runs via Actions -> Build Patched SimpMusic Android Release -> Run workflow, with optional `upstream_tag` and `force_rebuild` inputs. |
 
 ## Self-hosting
@@ -85,6 +85,7 @@ python3 scripts/apply_patches.py upstream-simpmusic --repo NotiLo-A/SimpMusic-ex
 | :--- | :--- | :--- |
 | `target` | Path to the checked-out upstream `SimpMusic` repository | Required |
 | `--repo <owner/repo>` | GitHub repository used by the in-app updater | `NotiLo-A/SimpMusic-extended` |
+| `--revision <N>` | Optional patch revision (`>0` appends `-N` to `version-name`, keeping `version-code` unchanged) | `0` |
 
 ## Troubleshooting
 

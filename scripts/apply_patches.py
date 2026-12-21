@@ -274,6 +274,26 @@ def write_if_changed(path: Path, new_text: str, summary: list[str], note: str) -
 # ---------------------------------------------------------------------------
 
 
+def patch_version_name(root: Path, revision: int, summary: list[str]) -> None:
+    if revision <= 0:
+        return
+    path = root / "gradle" / "libs.versions.toml"
+    text = path.read_text(encoding="utf-8")
+    suffix = f"-{revision}"
+    m = re.search(r'(?m)^(version-name\s*=\s*")([^"]+)(")', text)
+    if not m:
+        raise PatchError("Could not find version-name in gradle/libs.versions.toml")
+    current = m.group(2)
+    target = current if current.endswith(suffix) else f"{current}{suffix}"
+    new_text = text[: m.start(2)] + target + text[m.end(2) :]
+    write_if_changed(
+        path,
+        new_text,
+        summary,
+        f"gradle/libs.versions.toml (version-name -> {target}, version-code unchanged)",
+    )
+
+
 def patch_identity_and_sentry_android_gradle(root: Path, summary: list[str]) -> None:
     path = root / "androidApp" / "build.gradle.kts"
     text = path.read_text(encoding="utf-8")
@@ -714,7 +734,17 @@ def main() -> int:
         default=DEFAULT_REPO,
         help=f"GitHub owner/repo hosting patched releases for the in-app updater (default: {DEFAULT_REPO})",
     )
+    parser.add_argument(
+        "--revision",
+        type=int,
+        default=0,
+        help="Optional patch revision number (>0 appends -N to version-name without changing version-code)",
+    )
     args = parser.parse_args()
+
+    if args.revision < 0:
+        print("ERROR: --revision must be >= 0.", file=sys.stderr)
+        return 1
 
     root = args.target.resolve()
     if not (root / "androidApp" / "build.gradle.kts").exists():
@@ -722,8 +752,9 @@ def main() -> int:
         return 1
 
     summary: list[str] = []
-    print(f"Applying SimpMusic-extended patches to {root} (updater repo: {args.repo})...")
+    print(f"Applying SimpMusic-extended patches to {root} (updater repo: {args.repo}, revision: {args.revision})...")
 
+    patch_version_name(root, args.revision, summary)
     patch_identity_and_sentry_android_gradle(root, summary)
     patch_android_resources_and_manifest(root, summary)
     patch_compose_gradle(root, summary)

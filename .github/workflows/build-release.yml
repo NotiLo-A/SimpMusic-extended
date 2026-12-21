@@ -4,10 +4,6 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'scripts/**'
-      - 'patches/**'
-      - '.github/workflows/build-release.yml'
   schedule:
     # Check upstream maxrave-dev/SimpMusic every 4 hours so any morning release
     # is patched, signed, and published well before the evening.
@@ -38,7 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
-      tag_name: ${{ steps.check.outputs.tag_name }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      publish_tag: ${{ steps.check.outputs.publish_tag }}
+      revision: ${{ steps.check.outputs.revision }}
       release_name: ${{ steps.check.outputs.release_name }}
       upstream_url: ${{ steps.check.outputs.upstream_url }}
     steps:
@@ -63,39 +61,59 @@ jobs:
               "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/latest")
           fi
 
-          TAG=$(echo "$UPSTREAM_JSON" | jq -r '.tag_name')
-          NAME=$(echo "$UPSTREAM_JSON" | jq -r '.name // .tag_name')
+          UPSTREAM_TAG=$(echo "$UPSTREAM_JSON" | jq -r '.tag_name')
+          UPSTREAM_NAME=$(echo "$UPSTREAM_JSON" | jq -r '.name // .tag_name')
           URL=$(echo "$UPSTREAM_JSON" | jq -r '.html_url')
 
-          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
-          echo "release_name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "upstream_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "upstream_url=$URL" >> "$GITHUB_OUTPUT"
-          echo "Latest upstream release: $TAG ($NAME)"
+          echo "Latest upstream release: $UPSTREAM_TAG ($UPSTREAM_NAME)"
 
-          if [ "$FORCE_REBUILD" = "true" ] || [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            echo "Force/patch-push rebuild requested -> building $TAG"
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          RELEASES_JSON=$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=100")
+
+          MAX_REV=$(echo "$RELEASES_JSON" | jq -r --arg tag "$UPSTREAM_TAG" '
+            [
+              .[]
+              | select(
+                  ([.assets[]? | select(.name | startswith("SimpMusic-extended-") and endswith(".apk"))] | length) > 0
+                )
+              | .tag_name
+              | if . == $tag then 0
+                elif startswith($tag + "-") then
+                  (ltrimstr($tag + "-") | select(test("^[0-9]+$")) | tonumber)
+                else empty
+                end
+            ]
+            | if length == 0 then -1 else max end
+          ')
+
+          if [ "$MAX_REV" -ge 0 ] && [ "$FORCE_REBUILD" != "true" ] && [ "${GITHUB_EVENT_NAME}" != "push" ]; then
+            echo "Upstream release $UPSTREAM_TAG is already published (latest revision: $MAX_REV). Nothing to do."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          EXISTING_APK_COUNT=$(
-            curl -s \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
-              | jq '[.assets[]? | select(.name | startswith("SimpMusic-extended-") and endswith(".apk"))] | length'
-          )
-
-          if [ "${EXISTING_APK_COUNT:-0}" -gt 0 ]; then
-            echo "Release $TAG already published with $EXISTING_APK_COUNT APK asset(s). Nothing to do."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          if [ "$MAX_REV" -lt 0 ]; then
+            REVISION=0
+            PUBLISH_TAG="$UPSTREAM_TAG"
+            PUBLISH_NAME="$UPSTREAM_NAME"
           else
-            echo "Release $TAG not published yet -> triggering build."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            REVISION=$((MAX_REV + 1))
+            PUBLISH_TAG="${UPSTREAM_TAG}-${REVISION}"
+            PUBLISH_NAME="${UPSTREAM_NAME}-${REVISION}"
           fi
 
+          echo "publish_tag=$PUBLISH_TAG" >> "$GITHUB_OUTPUT"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          echo "release_name=$PUBLISH_NAME" >> "$GITHUB_OUTPUT"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "Triggering build -> publish tag: $PUBLISH_TAG (upstream: $UPSTREAM_TAG, revision: $REVISION)"
+
   build-android:
-    name: Build & publish patched Android APKs (${{ needs.check-upstream.outputs.tag_name }})
+    name: Build & publish patched Android APKs (${{ needs.check-upstream.outputs.publish_tag }})
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -109,11 +127,11 @@ jobs:
         with:
           path: patcher
 
-      - name: Checkout upstream SimpMusic (${{ needs.check-upstream.outputs.tag_name }})
+      - name: Checkout upstream SimpMusic (${{ needs.check-upstream.outputs.upstream_tag }})
         uses: actions/checkout@v4
         with:
           repository: maxrave-dev/SimpMusic
-          ref: ${{ needs.check-upstream.outputs.tag_name }}
+          ref: ${{ needs.check-upstream.outputs.upstream_tag }}
           submodules: recursive
           path: upstream
 
@@ -129,7 +147,9 @@ jobs:
 
       - name: Apply SimpMusic-extended patches
         run: |
-          python3 patcher/scripts/apply_patches.py upstream --repo "${{ github.repository }}"
+          python3 patcher/scripts/apply_patches.py upstream \
+            --repo "${{ github.repository }}" \
+            --revision "${{ needs.check-upstream.outputs.revision }}"
           echo "=== Upstream diff status ==="
           git -C upstream status --short
           echo "=== Core submodule diff status ==="
@@ -177,7 +197,9 @@ jobs:
       - name: Verify signed APKs and generate release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.check-upstream.outputs.tag_name }}
+          UPSTREAM_TAG: ${{ needs.check-upstream.outputs.upstream_tag }}
+          PUBLISH_TAG: ${{ needs.check-upstream.outputs.publish_tag }}
+          REVISION: ${{ needs.check-upstream.outputs.revision }}
           UPSTREAM_URL: ${{ needs.check-upstream.outputs.upstream_url }}
         run: |
           set -euo pipefail
@@ -192,14 +214,20 @@ jobs:
             curl -fsSL \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/tags/${TAG}" \
+              "https://api.github.com/repos/maxrave-dev/SimpMusic/releases/tags/${UPSTREAM_TAG}" \
               | jq -r '.body // ""'
           )
 
           CHECKSUMS=$(cd dist && sha256sum *.apk)
 
+          REVISION_NOTE=""
+          if [ "$REVISION" -gt 0 ]; then
+            SHORT_SHA=$(git -C patcher rev-parse --short HEAD)
+            REVISION_NOTE=" (patch revision \`${PUBLISH_TAG}\`, commit \`${SHORT_SHA}\`)"
+          fi
+
           cat > release-notes.md <<EOF
-          Patched Android build of [SimpMusic ${TAG}](${UPSTREAM_URL}) (**SimpMusic Extended**, \`com.maxrave.simpmusic.extended\`).
+          Patched Android build of [SimpMusic ${UPSTREAM_TAG}](${UPSTREAM_URL})${REVISION_NOTE} (**SimpMusic Extended**, \`com.maxrave.simpmusic.extended\`).
 
           ### Applied patches
           - Extended package ID (\`com.maxrave.simpmusic.extended\`) and app name (\`SimpMusic Extended\`) for side-by-side installation; unofficial-build signature check disabled.
@@ -214,7 +242,7 @@ jobs:
 
           ---
 
-          ### Upstream release notes (${TAG})
+          ### Upstream release notes (${UPSTREAM_TAG})
 
           ${UPSTREAM_BODY}
           EOF
@@ -223,26 +251,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.check-upstream.outputs.tag_name }}
+          PUBLISH_TAG: ${{ needs.check-upstream.outputs.publish_tag }}
           RELEASE_NAME: ${{ needs.check-upstream.outputs.release_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.apk --repo "$GH_REPO" --clobber
+          if gh release view "$PUBLISH_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$PUBLISH_TAG" dist/*.apk --repo "$GH_REPO" --clobber
             # Remove any stale APK assets with older naming (e.g. without -extended-)
-            EXISTING_ASSETS=$(gh release view "$TAG" --repo "$GH_REPO" --json assets -q '.assets[].name')
+            EXISTING_ASSETS=$(gh release view "$PUBLISH_TAG" --repo "$GH_REPO" --json assets -q '.assets[].name')
             for asset in $EXISTING_ASSETS; do
               if [ ! -f "dist/$asset" ]; then
                 echo "Deleting stale asset: $asset"
-                gh release delete-asset "$TAG" "$asset" --repo "$GH_REPO" --yes
+                gh release delete-asset "$PUBLISH_TAG" "$asset" --repo "$GH_REPO" --yes
               fi
             done
-            gh release edit "$TAG" \
+            gh release edit "$PUBLISH_TAG" \
               --repo "$GH_REPO" \
               --title "SimpMusic Extended ${RELEASE_NAME}" \
               --notes-file release-notes.md
           else
-            gh release create "$TAG" dist/*.apk \
+            gh release create "$PUBLISH_TAG" dist/*.apk \
               --repo "$GH_REPO" \
               --target main \
               --title "SimpMusic Extended ${RELEASE_NAME}" \
