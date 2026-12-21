@@ -212,17 +212,21 @@ jobs:
       - name: Publish GitHub Release (Android APKs only)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.check-upstream.outputs.tag_name }}
           RELEASE_NAME: ${{ needs.check-upstream.outputs.release_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$TAG" \
+              --repo "$GH_REPO" \
               --title "SimpMusic Custom ${RELEASE_NAME}" \
               --notes-file release-notes.md
-            gh release upload "$TAG" dist/*.apk --clobber
+            gh release upload "$TAG" dist/*.apk --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" dist/*.apk \
+              --repo "$GH_REPO" \
+              --target main \
               --title "SimpMusic Custom ${RELEASE_NAME}" \
               --notes-file release-notes.md
           fi
