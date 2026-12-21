@@ -277,21 +277,37 @@ def write_if_changed(path: Path, new_text: str, summary: list[str], note: str) -
 def patch_version_name(root: Path, revision: int, summary: list[str]) -> None:
     if revision <= 0:
         return
-    path = root / "gradle" / "libs.versions.toml"
-    text = path.read_text(encoding="utf-8")
     suffix = f"-{revision}"
-    m = re.search(r'(?m)^(version-name\s*=\s*")([^"]+)(")', text)
-    if not m:
-        raise PatchError("Could not find version-name in gradle/libs.versions.toml")
-    current = m.group(2)
-    target = current if current.endswith(suffix) else f"{current}{suffix}"
-    new_text = text[: m.start(2)] + target + text[m.end(2) :]
-    write_if_changed(
-        path,
-        new_text,
-        summary,
-        f"gradle/libs.versions.toml (version-name -> {target}, version-code unchanged)",
-    )
+    targets = [
+        (
+            root / "androidApp" / "build.gradle.kts",
+            r"(versionName\s*=\s*libs\.versions\.version\.name\s*\.get\(\))",
+            "androidApp/build.gradle.kts",
+        ),
+        (
+            root / "composeApp" / "build.gradle.kts",
+            r"(val\s+versionName\s*=\s*libs\.versions\.version\.name\s*\.get\(\))",
+            "composeApp/build.gradle.kts",
+        ),
+    ]
+    for path, pattern, label in targets:
+        text = path.read_text(encoding="utf-8")
+        suffix_expr = f' + "{suffix}"'
+        if re.search(pattern + r'\s*\+\s*"' + re.escape(suffix) + r'"', text):
+            summary.append(f"  [OK/SKIP] {label} (versionName suffix {suffix} already applied)")
+            continue
+        new_text = replace_regex_once(
+            text,
+            pattern,
+            rf"\1{suffix_expr}",
+            f"{label} versionName suffix",
+        )
+        write_if_changed(
+            path,
+            new_text,
+            summary,
+            f"{label} (versionName += {suffix}, versionCode unchanged)",
+        )
 
 
 def patch_identity_and_sentry_android_gradle(root: Path, summary: list[str]) -> None:
